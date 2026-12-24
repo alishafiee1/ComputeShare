@@ -91,6 +91,45 @@ type RegisterResponse struct {
 	Status string `json:"status,omitempty"`
 }
 
+// PeerEndpointsRequest: POST /v1/peers/endpoints. Kind is "node" or "client". For a node the key is the
+// registered device key (Pubkey ignored); for a client Pubkey is the key that signs. Sig covers PeerEndpointsBytes.
+type PeerEndpointsRequest struct {
+	ID        string   `json:"id"`
+	Kind      string   `json:"kind"`
+	Owner     string   `json:"owner,omitempty"`
+	Pubkey    string   `json:"pubkey,omitempty"`
+	Endpoints []string `json:"endpoints"`
+	TS        int64    `json:"ts"`
+	Sig       string   `json:"sig"`
+}
+
+// PeerIntroduceRequest: POST /v1/peers/introduce. From asks to connect to To; Sig covers PeerIntroduceBytes.
+type PeerIntroduceRequest struct {
+	From string `json:"from"`
+	To   string `json:"to"`
+	TS   int64  `json:"ts"`
+	Sig  string `json:"sig"`
+}
+
+// Introduction tells a device how to reach Peer. Observed is the external address the server saw for Peer.
+type Introduction struct {
+	PeerID    string   `json:"peer_id"`
+	Kind      string   `json:"kind"`
+	Pubkey    string   `json:"pubkey"`
+	Endpoints []string `json:"endpoints"`
+	Observed  string   `json:"observed,omitempty"`
+}
+
+// PeerResponse is the answer of all three /v1/peers calls. Introduction is set on introduce (for the caller);
+// Introductions on inbox. Observed is the caller's own address as the server sees it.
+type PeerResponse struct {
+	Code          string         `json:"code"`
+	Message       string         `json:"message,omitempty"`
+	Observed      string         `json:"observed,omitempty"`
+	Introduction  *Introduction  `json:"introduction,omitempty"`
+	Introductions []Introduction `json:"introductions,omitempty"`
+}
+
 // Hello is the first frame on /v1/tunnel; Sig = device signature over HelloBytes(node_id, ts).
 type Hello struct {
 	Proto  int    `json:"proto"`

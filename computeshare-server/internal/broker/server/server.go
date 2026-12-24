@@ -79,6 +79,7 @@ type Server struct {
 	HTTPBound, SSHBound string
 	ready               chan struct{}
 	panel               atomic.Value // http.Handler of the admin panel (server 003)
+	peers               peerState    // pending introductions (card 025)
 }
 
 // Ready is closed once listeners are bound.
@@ -203,6 +204,9 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("GET /v1/names/{name}", s.handleName)
 	m.HandleFunc("GET /v1/nodes", s.handleNodes)
 	m.HandleFunc("GET /v1/tunnel", s.handleTunnel)
+	m.HandleFunc("POST /v1/peers/endpoints", s.handlePeerEndpoints)
+	m.HandleFunc("POST /v1/peers/introduce", s.handlePeerIntroduce)
+	m.HandleFunc("GET /v1/peers/inbox", s.handlePeerInbox)
 	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok\n")) })
 	m.HandleFunc("GET /v1/version", s.handleVersion)
 	m.HandleFunc("/panel/", func(w http.ResponseWriter, r *http.Request) {

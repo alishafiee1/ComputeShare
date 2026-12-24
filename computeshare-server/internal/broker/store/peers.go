@@ -102,6 +102,22 @@ func (s *Store) IntroduciblePeers() ([]Peer, error) {
 	return s.dropBannedNodeNames(res), nil
 }
 
+var ErrPeerUnknown = errors.New("peer not registered or banned")
+
+// IntroduciblePeer returns one introducible peer (card 025); banned or missing devices give ErrPeerUnknown.
+func (s *Store) IntroduciblePeer(id string) (*Peer, error) {
+	ps, err := s.IntroduciblePeers()
+	if err != nil {
+		return nil, err
+	}
+	for i := range ps {
+		if ps[i].ID == id {
+			return &ps[i], nil
+		}
+	}
+	return nil, ErrPeerUnknown
+}
+
 func (s *Store) dropBannedNodeNames(in []Peer) []Peer {
 	res := in[:0]
 	for _, p := range in {

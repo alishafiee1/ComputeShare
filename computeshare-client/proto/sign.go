@@ -25,6 +25,19 @@ func LeaveBytes(nodeID string, ts int64) []byte {
 	return []byte("cs-leave-v1" + sep + nodeID + sep + strconv.FormatInt(ts, 10))
 }
 
+// Peer introduction (card 025). Endpoints are joined with a comma (they never contain one).
+func PeerEndpointsBytes(id, kind string, endpoints []string, ts int64) []byte {
+	return []byte("cs-peer-ep-v1" + sep + id + sep + kind + sep + strings.Join(endpoints, ",") + sep + strconv.FormatInt(ts, 10))
+}
+
+func PeerIntroduceBytes(from, to string, ts int64) []byte {
+	return []byte("cs-peer-intro-v1" + sep + from + sep + to + sep + strconv.FormatInt(ts, 10))
+}
+
+func PeerInboxBytes(id string, ts int64) []byte {
+	return []byte("cs-peer-inbox-v1" + sep + id + sep + strconv.FormatInt(ts, 10))
+}
+
 const pubPrefix = "ed25519:"
 
 // EncodePubkey renders "ed25519:<base64>".
