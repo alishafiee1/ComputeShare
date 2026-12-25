@@ -31,6 +31,7 @@ func relayFixture(t *testing.T, relayOn bool) (ed25519.PrivateKey, *proto.Introd
 	t.Cleanup(func() { rl.Close() })
 	if relayOn {
 		rl.EnableRelay()
+		rl.AllowRelayKey(proto.EncodePubkey(cliPub), time.Minute)
 	}
 	intro := &proto.Introduction{Kind: "node", Pubkey: proto.EncodePubkey(nodePub), Endpoints: l.Endpoints()}
 	return cliPriv, intro, []proto.Introduction{{Kind: "node", Endpoints: rl.Endpoints()}}

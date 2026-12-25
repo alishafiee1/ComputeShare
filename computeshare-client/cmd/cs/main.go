@@ -438,7 +438,7 @@ func dialViaRelay(priv ed25519.PrivateKey, intro *proto.Introduction, relays []p
 			if i >= 3 {
 				break
 			}
-			if a, err := direct.RequestRelay(r.Endpoints[0], target, relayTimeout); err == nil {
+			if a, err := direct.RequestRelay(priv, r.Endpoints[0], target, relayTimeout); err == nil {
 				via.Endpoints = append(via.Endpoints, a)
 			} else {
 				last = err

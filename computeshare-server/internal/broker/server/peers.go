@@ -244,7 +244,12 @@ func (s *Server) handlePeerIntroduce(w http.ResponseWriter, r *http.Request) {
 	toIntro, fromIntro := s.intro(to), s.intro(from)
 	s.peers.push(from.ID, toIntro)
 	s.peers.push(to.ID, fromIntro)
-	writeJSON(w, 200, proto.PeerResponse{Code: "OK", Observed: ip, Introduction: &toIntro, Relays: s.relays(from.ID, to.ID)})
+	relays := s.relays(from.ID, to.ID)
+	// each chosen relay learns the requester's key (Kind "relay-user": old nodes ignore it, they serve only "client")
+	for _, rl := range relays {
+		s.peers.push(rl.PeerID, proto.Introduction{PeerID: from.ID, Kind: "relay-user", Pubkey: from.Pubkey, Endpoints: []string{}})
+	}
+	writeJSON(w, 200, proto.PeerResponse{Code: "OK", Observed: ip, Introduction: &toIntro, Relays: relays})
 }
 
 // handlePeerInbox: GET ?id=&ts=&sig= returns and clears the device's pending introductions.

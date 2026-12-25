@@ -106,6 +106,9 @@ func (a *agent) announceEndpoints() error {
 	return nil
 }
 
+// relayAllowTTL is how long a server-introduced key may ask this node for relay sessions.
+const relayAllowTTL = 10 * time.Minute
+
 // pollInbox reads the introductions waiting for this node and starts a loop for each new client key.
 func (a *agent) pollInbox(ctx context.Context) error {
 	if a.dl == nil || a.c.NodeID == "" {
@@ -125,6 +128,12 @@ func (a *agent) pollInbox(ctx context.Context) error {
 		return fmt.Errorf("broker answered %d %s", resp.StatusCode, r.Code)
 	}
 	for _, in := range r.Introductions {
+		if in.Kind == "relay-user" && in.Pubkey != "" {
+			if a.relayReady {
+				a.dl.AllowRelayKey(in.Pubkey, relayAllowTTL)
+			}
+			continue
+		}
 		if in.Kind == "client" && in.Pubkey != "" {
 			a.startServing(ctx, in.Pubkey)
 		}

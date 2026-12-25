@@ -268,3 +268,24 @@ func TestPeersRelayLimitAndOldSignature(t *testing.T) {
 		t.Fatal("tampered relay_ready accepted", c)
 	}
 }
+
+func TestPeersIntroduceTellsRelaysTheRequester(t *testing.T) {
+	s := peerEnv(t)
+	now := time.Now().Unix()
+	a, b := newDev("a"), newDev("b")
+	s.report(t, a, nil, now)
+	s.report(t, b, nil, now)
+	ready := s.regNode(t, "Ready", true, now)
+	r := s.introduce(t, a, "b", now)
+	if len(r.Relays) != 1 {
+		t.Fatal(r.Relays)
+	}
+	_, ri := s.inbox(dev{id: ready.id, priv: ready.priv})
+	if len(ri.Introductions) != 1 || ri.Introductions[0].Kind != "relay-user" || ri.Introductions[0].Pubkey != a.pub {
+		t.Fatalf("%+v", ri.Introductions)
+	}
+	// the direct introduction of the target is untouched
+	if _, ib := s.inbox(b); len(ib.Introductions) != 1 || ib.Introductions[0].Kind != "client" || ib.Introductions[0].PeerID != "a" {
+		t.Fatalf("%+v", ib.Introductions)
+	}
+}
