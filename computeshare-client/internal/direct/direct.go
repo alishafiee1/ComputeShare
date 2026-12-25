@@ -10,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -29,10 +31,23 @@ const (
 	retryEvery = 100 * time.Millisecond
 )
 
-// Listener waits for one authenticated peer on a UDP socket.
+// Listener waits for authenticated peers on one UDP socket. A single reader goroutine hands each
+// datagram to the accepted conn it belongs to (by source address), or to Accept when it is a new hello,
+// so several accepted conns and the next Accept can all be live at once.
 type Listener struct {
 	pc   net.PacketConn
 	priv ed25519.PrivateKey
+
+	mu      sync.Mutex
+	conns   map[string]*conn
+	hellos  chan pkt
+	closed  chan struct{}
+	closeMu sync.Once
+}
+
+type pkt struct {
+	b   []byte
+	src net.Addr
 }
 
 // Listen opens a UDP socket on addr (e.g. ":0") for the device owning priv.
@@ -41,7 +56,41 @@ func Listen(priv ed25519.PrivateKey, addr string) (*Listener, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Listener{pc: pc, priv: priv}, nil
+	l := &Listener{pc: pc, priv: priv, conns: map[string]*conn{}, hellos: make(chan pkt, 64), closed: make(chan struct{})}
+	go l.readLoop()
+	return l, nil
+}
+
+func (l *Listener) readLoop() {
+	defer l.closeMu.Do(func() { close(l.closed) })
+	buf := make([]byte, 2048)
+	for {
+		n, src, err := l.pc.ReadFrom(buf)
+		if err != nil {
+			return
+		}
+		if n == 0 {
+			continue
+		}
+		p := pkt{b: append([]byte(nil), buf[:n]...), src: src}
+		l.mu.Lock()
+		c := l.conns[src.String()]
+		l.mu.Unlock()
+		// a hello from a known source goes to its conn only if it is that conn's own retransmit
+		if c != nil && !(p.b[0] == pktHello && !c.isRetransmit(p.b)) {
+			select {
+			case c.in <- p.b:
+			default: // slow reader: drop, the stream layer retransmits
+			}
+			continue
+		}
+		if p.b[0] == pktHello {
+			select {
+			case l.hellos <- p:
+			default:
+			}
+		}
+	}
 }
 
 // Endpoints returns the local addresses to put in an introduction.
@@ -60,34 +109,44 @@ func (l *Listener) Endpoints() []string {
 	return out
 }
 
-func (l *Listener) Close() error { return l.pc.Close() }
+func (l *Listener) Close() error {
+	err := l.pc.Close()
+	l.closeMu.Do(func() { close(l.closed) })
+	return err
+}
 
 // Accept waits until the peer owning peerPubkey ("ed25519:<b64>") says hello.
-// Hellos signed by any other key are ignored.
+// Hellos signed by any other key are ignored. Its timeout error satisfies net.Error.Timeout().
 func (l *Listener) Accept(peerPubkey string, timeout time.Duration) (net.Conn, error) {
 	want, err := proto.DecodePubkey(peerPubkey)
 	if err != nil {
 		return nil, err
 	}
-	defer l.pc.SetReadDeadline(time.Time{})
-	l.pc.SetReadDeadline(time.Now().Add(timeout))
-	buf := make([]byte, 2048)
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
 	for {
-		n, src, err := l.pc.ReadFrom(buf)
-		if err != nil {
-			return nil, fmt.Errorf("direct: no authenticated peer within %v: %w", timeout, err)
+		var p pkt
+		select {
+		case p = <-l.hellos:
+		case <-l.closed:
+			return nil, fmt.Errorf("direct: listener closed: %w", net.ErrClosed)
+		case <-timer.C:
+			return nil, fmt.Errorf("direct: no authenticated peer within %v: %w", timeout, os.ErrDeadlineExceeded)
 		}
-		peerEph, ok := parseHello(buf[:n], pktHello, nil, want)
+		peerEph, ok := parseHello(p.b, pktHello, nil, want)
 		if !ok {
 			continue
 		}
 		pub, priv, _ := box.GenerateKey(rand.Reader)
 		reply := makeHello(pktReply, l.priv, pub, peerEph[:])
-		if _, err := l.pc.WriteTo(reply, src); err != nil {
+		if _, err := l.pc.WriteTo(reply, p.src); err != nil {
 			return nil, err
 		}
-		c := &conn{pc: l.pc, remote: src, reply: reply, peerEph: *peerEph, shared: true}
+		c := &conn{pc: l.pc, remote: p.src, reply: reply, peerEph: *peerEph, l: l, in: make(chan []byte, 256), done: make(chan struct{})}
 		box.Precompute(&c.key, peerEph, priv)
+		l.mu.Lock()
+		l.conns[p.src.String()] = c
+		l.mu.Unlock()
 		return c, nil
 	}
 }
@@ -194,13 +253,22 @@ type conn struct {
 	key     [32]byte
 	reply   []byte   // listener side: resend if the dialer's hello is retransmitted
 	peerEph [32]byte // listener side
-	shared  bool     // the socket belongs to a Listener: Close must not close it (card 026)
 	closed  atomic.Bool
+
+	// listener side only (card 026): the socket belongs to l, which feeds packets into in.
+	l        *Listener
+	in       chan []byte
+	done     chan struct{}
+	deadline atomic.Int64 // read deadline in UnixNano, 0 = none
 }
 
-func (c *conn) Read(p []byte) (int, error) {
-	buf := make([]byte, 2048)
-	for {
+func (c *conn) isRetransmit(b []byte) bool {
+	return len(b) == helloLen && bytes.Equal(b[1+ed25519.PublicKeySize:1+ed25519.PublicKeySize+32], c.peerEph[:])
+}
+
+// next returns the next datagram addressed to this conn (n==0: nothing usable, ask again).
+func (c *conn) next(buf []byte) (int, error) {
+	if c.l == nil {
 		n, src, err := c.pc.ReadFrom(buf)
 		if c.closed.Load() {
 			return 0, net.ErrClosed
@@ -208,10 +276,40 @@ func (c *conn) Read(p []byte) (int, error) {
 		if err != nil {
 			return 0, err
 		}
-		if src.String() != c.remote.String() || n == 0 {
+		if src.String() != c.remote.String() {
+			return 0, nil
+		}
+		return n, nil
+	}
+	var timeout <-chan time.Time
+	if d := c.deadline.Load(); d != 0 {
+		t := time.NewTimer(time.Until(time.Unix(0, d)))
+		defer t.Stop()
+		timeout = t.C
+	}
+	select {
+	case b := <-c.in:
+		return copy(buf, b), nil
+	case <-c.done:
+		return 0, net.ErrClosed
+	case <-c.l.closed:
+		return 0, net.ErrClosed
+	case <-timeout:
+		return 0, os.ErrDeadlineExceeded
+	}
+}
+
+func (c *conn) Read(p []byte) (int, error) {
+	buf := make([]byte, 2048)
+	for {
+		n, err := c.next(buf)
+		if err != nil {
+			return 0, err
+		}
+		if n == 0 {
 			continue
 		}
-		if buf[0] == pktHello && c.reply != nil && n == helloLen && bytes.Equal(buf[1+ed25519.PublicKeySize:1+ed25519.PublicKeySize+32], c.peerEph[:]) {
+		if buf[0] == pktHello && c.reply != nil && c.isRetransmit(buf[:n]) {
 			c.pc.WriteTo(c.reply, c.remote)
 			continue
 		}
@@ -249,21 +347,45 @@ func (c *conn) Write(p []byte) (int, error) {
 }
 
 // Close closes a dialer's socket. A listener's socket is shared by every accepted conn, so it stays
-// open: the reader is only woken so it stops, and the listener can accept the next connection.
+// open: only this conn is detached and its reader woken.
 func (c *conn) Close() error {
-	if !c.shared {
+	if c.l == nil {
 		return c.pc.Close()
 	}
 	if c.closed.Swap(true) {
 		return nil
 	}
-	return c.pc.SetReadDeadline(time.Now())
+	close(c.done)
+	c.l.mu.Lock()
+	if c.l.conns[c.remote.String()] == c {
+		delete(c.l.conns, c.remote.String())
+	}
+	c.l.mu.Unlock()
+	return nil
 }
-func (c *conn) LocalAddr() net.Addr                { return c.pc.LocalAddr() }
-func (c *conn) RemoteAddr() net.Addr               { return c.remote }
-func (c *conn) SetDeadline(t time.Time) error      { return c.pc.SetDeadline(t) }
-func (c *conn) SetReadDeadline(t time.Time) error  { return c.pc.SetReadDeadline(t) }
-func (c *conn) SetWriteDeadline(t time.Time) error { return c.pc.SetWriteDeadline(t) }
+func (c *conn) LocalAddr() net.Addr  { return c.pc.LocalAddr() }
+func (c *conn) RemoteAddr() net.Addr { return c.remote }
+func (c *conn) SetDeadline(t time.Time) error {
+	c.SetReadDeadline(t)
+	return c.SetWriteDeadline(t)
+}
+func (c *conn) SetReadDeadline(t time.Time) error {
+	if c.l == nil {
+		return c.pc.SetReadDeadline(t)
+	}
+	if t.IsZero() {
+		c.deadline.Store(0)
+	} else {
+		c.deadline.Store(t.UnixNano())
+	}
+	return nil
+}
+func (c *conn) SetWriteDeadline(t time.Time) error {
+	if c.l == nil {
+		return c.pc.SetWriteDeadline(t)
+	}
+	return nil
+}
 
 // AcceptStream is Accept plus NewStream: the returned conn is a reliable, ordered byte stream.
 func (l *Listener) AcceptStream(peerPubkey string, timeout time.Duration) (net.Conn, error) {

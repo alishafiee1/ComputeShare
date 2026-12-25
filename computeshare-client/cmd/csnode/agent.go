@@ -42,6 +42,8 @@ type agent struct {
 	// gw and dl are the gateway and the direct listener (card 026); either may be nil.
 	gw *gateway.Gateway
 	dl *direct.Listener
+	// peers tracks the direct serve loops and the broker polling (peers.go).
+	peers peerState
 }
 
 func newAgent(c *config.Config, log *slog.Logger) *agent {
@@ -144,6 +146,7 @@ func (a *agent) Run(ctx context.Context, ping, maxBack time.Duration) error {
 		}
 	}
 	a.startPanel(ctx)
+	a.startPeers(ctx)
 	gpuName := setup.Detect().GPU
 	diskEnforced := !a.hasIncus() || setup.DiskEnforced() // card 016 R2: never claim a limit that nothing enforces
 	withShared := func() proto.Stats {                    // what the owner shares, so the list shows it instead of the host totals (card 016 R3)
@@ -368,8 +371,8 @@ func (a *agent) startDirect(ctx context.Context) {
 }
 
 // serveDirect serves direct SSH connections from the client owning peerPubkey until ctx ends or the
-// listener closes. Nothing calls it yet: it needs the Introduction from the broker (a later card);
-// until then only tests call it.
+// listener closes. Each accepted connection runs in its own goroutine. startPeers calls it for every
+// client the broker introduces.
 func (a *agent) serveDirect(ctx context.Context, peerPubkey string) error {
 	if a.dl == nil || a.gw == nil {
 		return errors.New("direct path not available (no listener or no gateway)")

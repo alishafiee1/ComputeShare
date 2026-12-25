@@ -7,8 +7,8 @@ import (
 	"time"
 )
 
-// ServeLoop accepts direct streams from peerPubkey one after another and hands each to handle
-// (which returns when the session ends). It returns nil when ctx ends and
+// ServeLoop accepts direct streams from peerPubkey and hands each to handle in its own goroutine
+// (handle returns when the session ends), so a second session never waits for the first. It returns nil when ctx ends and
 // the error from the listener once it is closed. wait is how long one accept waits before ctx is checked again.
 func ServeLoop(ctx context.Context, l *Listener, peerPubkey string, wait time.Duration, handle func(net.Conn)) error {
 	if wait <= 0 {
@@ -32,7 +32,7 @@ func ServeLoop(ctx context.Context, l *Listener, peerPubkey string, wait time.Du
 			}
 			return err // e.g. a malformed peer key: retrying would spin
 		}
-		handle(nc)
+		go handle(nc)
 	}
 	return nil
 }
