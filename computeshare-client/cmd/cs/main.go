@@ -421,6 +421,10 @@ func connectProxy(priv ed25519.PrivateKey, intro *proto.Introduction, timeout ti
 // relayTimeout bounds asking one relay node for a session.
 const relayTimeout = 2 * time.Second
 
+// relayRetryAfter is the time since the route attempt began before the single relay retry
+// (longer than the relay's 3 s inbox poll, so a freshly introduced key has arrived).
+var relayRetryAfter = 4 * time.Second
+
 // dialViaRelay asks the listed relay nodes (card 029) for a session toward the node and dials through the
 // first that works. The handshake and encryption stay end to end with the node's key.
 func dialViaRelay(priv ed25519.PrivateKey, intro *proto.Introduction, relays []proto.Introduction, timeout time.Duration) (net.Conn, error) {
@@ -458,12 +462,22 @@ func dialViaRelay(priv ed25519.PrivateKey, intro *proto.Introduction, relays []p
 
 // connectRoute tries direct, then a relay node, then the server, and says which one connected.
 func connectRoute(priv ed25519.PrivateKey, intro *proto.Introduction, relays []proto.Introduction, timeout time.Duration, jump func() (net.Conn, error)) (net.Conn, string, error) {
+	start := time.Now()
 	if nc, derr := dialDirect(priv, intro, timeout); derr == nil {
 		return nc, routeDirect, nil
 	} else if !errors.Is(derr, errNoDirect) {
 		fmt.Fprintf(os.Stderr, "direct path failed (%v)\n", derr)
 	}
-	if nc, rerr := dialViaRelay(priv, intro, relays, timeout); rerr == nil {
+	nc, rerr := dialViaRelay(priv, intro, relays, timeout)
+	if rerr != nil && !errors.Is(rerr, errNoDirect) {
+		// The relay may not have received our key yet (it polls its inbox); retry once, so the last
+		// attempt is at least relayRetryAfter after start. No wait when there is no relay or introduction.
+		if wait := relayRetryAfter - time.Since(start); wait > 0 {
+			time.Sleep(wait)
+		}
+		nc, rerr = dialViaRelay(priv, intro, relays, timeout)
+	}
+	if rerr == nil {
 		return nc, routeRelay, nil
 	} else if !errors.Is(rerr, errNoDirect) {
 		fmt.Fprintf(os.Stderr, "relay path failed (%v); using the server\n", rerr)
