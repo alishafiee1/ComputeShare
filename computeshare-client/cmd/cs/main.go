@@ -21,7 +21,6 @@ import (
 	"github.com/alishafiee1/computeshare-client/internal/client/trust"
 	"github.com/alishafiee1/computeshare-client/internal/direct"
 	"github.com/alishafiee1/computeshare-client/proto"
-	"golang.org/x/crypto/ssh"
 )
 
 var version = "0.2.0-dev"
@@ -97,6 +96,8 @@ func usage() {
   cs ssh <name> [-- cmd...]
   cs scp <src> <dst>        (use <name>.cs:path for remote paths)
   cs proxy <name>           (stdio, for ProxyCommand)
+  cs connect <name> [-- cmd...]   (ssh to the node: direct path first, then the server)
+  cs status <name>          (how <name> is reached right now: direct or server)
   cs bench <name> [--run] [--json]   (node facts and the last test; --run tests CPU/RAM/disk/GPU in your space, max once per 10 min)
   cs release keygen [--dir d]            (once, on the owner's laptop: release.key + release.pub)
   cs release sign <file> [--key f]       (writes <file>.sig, e.g. SHA256SUMS.sig or images.lock.sig)
@@ -188,6 +189,10 @@ func main() {
 			return s
 		}
 		run("scp", append(sshBase(c), fix(a[0]), fix(a[1])))
+	case "connect":
+		connectCmd(a)
+	case "status":
+		statusCmd(a)
 	case "bench":
 		benchCmd(a)
 	case "proxy":
@@ -418,12 +423,12 @@ func connectProxy(priv ed25519.PrivateKey, intro *proto.Introduction, timeout ti
 func proxy(c Config, name string) {
 	priv, intro := directSource(c, name)
 	jump := func() (net.Conn, error) {
-		h, p := jumpArgs(c)
-		cl, err := ssh.Dial("tcp", net.JoinHostPort(h, p), &ssh.ClientConfig{User: "join", HostKeyCallback: ssh.InsecureIgnoreHostKey(), Timeout: 15 * time.Second})
-		if err != nil {
-			die(3, "jump: %v", err)
+		nc, err := jumpDial(c, name)
+		var je *jumpErr
+		if errors.As(err, &je) {
+			die(3, "jump: %v", je.error)
 		}
-		return cl.Dial("tcp", net.JoinHostPort(strings.TrimSuffix(name, ".cs"), "22"))
+		return nc, err
 	}
 	nc, viaDirect, err := connectProxy(priv, intro, 5*time.Second, jump)
 	if err != nil {
