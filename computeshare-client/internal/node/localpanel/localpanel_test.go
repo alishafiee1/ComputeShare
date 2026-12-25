@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/alishafiee1/computeshare-client/internal/node/control"
+	"github.com/alishafiee1/computeshare-client/internal/node/spaces"
 	"github.com/alishafiee1/computeshare-client/internal/node/stream"
 )
 
@@ -155,5 +156,23 @@ func TestUsersTable(t *testing.T) {
 	csrf := regexp.MustCompile(`name="csrf" value="([0-9a-f]+)"`).FindStringSubmatch(body)[1]
 	if w := req(p, "POST", "/users", h, url.Values{"name": {"ali"}, "disabled": {"1"}, "csrf": {csrf}}, c, nil); w.Code != 303 || !f.disabled["ali"] {
 		t.Fatal("disable", w.Code)
+	}
+}
+
+// card 032-a: the panel lists this node's registered services; empty state is explained.
+func TestServicesSection(t *testing.T) {
+	t.Setenv("CSNODE_DIR", t.TempDir())
+	h := "127.0.0.1:7777"
+	p := New(&fake{}, DefaultAddr, tok)
+	c := req(p, "GET", "/?t="+tok, h, nil, nil, nil).Result().Cookies()[0]
+	if b := req(p, "GET", "/", h, nil, c, nil).Body.String(); !strings.Contains(b, "هنوز سرویسی ثبت نشده") {
+		t.Fatal("empty message missing")
+	}
+	if err := spaces.NewServices().Register("web", "ali", 8080); err != nil {
+		t.Fatal(err)
+	}
+	b := req(p, "GET", "/", h, nil, c, nil).Body.String()
+	if !strings.Contains(b, ">web<") || !strings.Contains(b, ">ali<") || !strings.Contains(b, ">8080<") || strings.Contains(b, "هنوز سرویسی ثبت نشده") {
+		t.Fatal("service not shown")
 	}
 }

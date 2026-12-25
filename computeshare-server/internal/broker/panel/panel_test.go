@@ -192,6 +192,10 @@ func TestTokensApproveLogout(t *testing.T) {
 	if got, _ := st.NodeByID(n.ID); got.Status != "banned" || len(be.disconnected) != 1 {
 		t.Fatal("ban", got.Status)
 	}
+	st.SessionStart(n.ID, "jump", "9.8.7.6")
+	if b := do(p, "GET", "/panel/logs", nil, c, "10.0.0.1").Body.String(); !strings.Contains(b, "<td>Server</td>") || strings.Contains(b, "<td>jump</td>") {
+		t.Fatal("jump row not labelled Server")
+	}
 	for _, path := range []string{"/panel/logs", "/panel/audit"} {
 		if do(p, "GET", path, nil, c, "10.0.0.1").Code != 200 {
 			t.Fatal(path)

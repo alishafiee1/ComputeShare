@@ -99,6 +99,14 @@ func New(cfg Config, st *store.Store, be Backend) *Panel {
 			}
 			return time.Unix(t, 0).UTC().Format("2006-01-02 15:04:05Z")
 		},
+		// Only sessions that pass through this server are recorded, so "jump" means "Server".
+		// Direct and relay-node connections never reach the server; unknown values are shown as stored.
+		"via": func(v string) string {
+			if v == "jump" {
+				return "Server"
+			}
+			return v
+		},
 		"dur":   dur,
 		"bytes": human,
 		"orunl": func(s string) string {

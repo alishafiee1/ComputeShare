@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/alishafiee1/computeshare-client/internal/node/control"
+	"github.com/alishafiee1/computeshare-client/internal/node/spaces"
 	"github.com/alishafiee1/computeshare-client/internal/node/stream"
 )
 
@@ -208,13 +209,15 @@ func (p *Panel) auth(h http.HandlerFunc) http.HandlerFunc {
 }
 
 type view struct {
-	S        Status
-	Sessions []stream.Session
-	Users    []UserRow
-	PerUser  bool
-	CSRF     string
-	Flash    string
-	Error    string
+	S           Status
+	Sessions    []stream.Session
+	Users       []UserRow
+	PerUser     bool
+	Services    []spaces.Service
+	ServicesErr string
+	CSRF        string
+	Flash       string
+	Error       string
 }
 
 func (p *Panel) index(w http.ResponseWriter, r *http.Request) {
@@ -227,6 +230,12 @@ func (p *Panel) page(w http.ResponseWriter, code int, flash, errMsg string) {
 	v := view{S: p.be.Status(), Sessions: p.be.Sessions(), CSRF: p.csrf, Flash: flash, Error: errMsg}
 	if ub, ok := p.be.(UsersBackend); ok {
 		v.PerUser, v.Users = true, ub.Users()
+	}
+	// Only this node's own services.json; the server has no service list. Missing file = empty.
+	if svc, err := spaces.NewServices().List(); err != nil {
+		v.ServicesErr = err.Error()
+	} else {
+		v.Services = svc
 	}
 	p.tpl.ExecuteTemplate(w, "index.html", v)
 }

@@ -34,6 +34,14 @@
 {{else}}<tr><td colspan="5" class="muted">الان کسی وصل نیست.</td></tr>{{end}}
 </table>
 </section>
+<section class="card">
+<h2>سرویس‌های این نود</h2>
+{{if .ServicesErr}}<p class="error">خواندن فهرست سرویس‌ها ممکن نشد: <span dir="ltr">{{.ServicesErr}}</span></p>{{else}}
+<table><tr><th>اسم</th><th>فضا</th><th>پورت</th></tr>
+{{range .Services}}<tr><td dir="ltr">{{.Name}}</td><td dir="ltr">{{.Space}}</td><td dir="ltr">{{.Port}}</td></tr>
+{{else}}<tr><td colspan="3" class="muted">هنوز سرویسی ثبت نشده. با <code dir="ltr">csnode services add</code> ثبت کنید.</td></tr>{{end}}
+</table>{{end}}
+</section>
 {{if .PerUser}}<section class="card">
 <h2>کاربران</h2>
 <table><tr><th>نام</th><th>وضعیت</th><th>آخرین ورود</th><th>دیسک</th><th>اتصال</th><th></th></tr>
