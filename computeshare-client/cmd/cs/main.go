@@ -415,10 +415,6 @@ func connectProxy(priv ed25519.PrivateKey, intro *proto.Introduction, timeout ti
 	return nc, false, err
 }
 
-// directSource returns the device key and the node's introduction. cs has no device key and
-// nothing fetches introductions yet, so this is always empty and proxy keeps using the server.
-func directSource(c Config, name string) (ed25519.PrivateKey, *proto.Introduction) { return nil, nil }
-
 func proxy(c Config, name string) {
 	priv, intro := directSource(c, name)
 	conn, _, err := connectProxy(priv, intro, 5*time.Second, func() (net.Conn, error) {

@@ -186,6 +186,13 @@ func (s *Server) handlePeerIntroduce(w http.ResponseWriter, r *http.Request) {
 	}
 	to, err := s.St.IntroduciblePeer(req.To)
 	if err != nil {
+		// cs only knows a node by name (GET /v1/nodes has no node_id): treat To as a node name.
+		// The signature above already covers To exactly as sent.
+		if nd, nerr := s.St.NodeByName(req.To); nerr == nil {
+			to, err = s.St.IntroduciblePeer(nd.ID)
+		}
+	}
+	if err != nil {
 		s.peerFail(w, 404, proto.CodeBadRequest, "target not available")
 		return
 	}

@@ -146,3 +146,37 @@ func TestPeersBannedNotIntroduced(t *testing.T) {
 		t.Fatal("a got an introduction")
 	}
 }
+
+func TestPeersIntroduceByNodeName(t *testing.T) {
+	s := peerEnv(t)
+	a, n := newDev("a"), newDev("")
+	now := time.Now().Unix()
+	s.report(t, a, nil, now)
+	_, tok, terr := s.St.TokenCreate("t", time.Hour, 1)
+	if terr != nil {
+		t.Fatal(terr)
+	}
+	nd, err := s.St.Register(&proto.RegisterRequest{Token: tok, Name: "MyPc", DevicePubkey: n.pub, HostKey: "hk", HostKeySig: "s", RegisteredAt: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.id = nd.ID
+	nsig := proto.Sign(n.priv, proto.PeerEndpointsBytes(n.id, "node", []string{"10.0.0.9:9"}, now))
+	if c, r := post(t, s.handlePeerEndpoints, proto.PeerEndpointsRequest{ID: n.id, Kind: "node", Endpoints: []string{"10.0.0.9:9"}, TS: now, Sig: nsig}); c != 200 {
+		t.Fatal(c, r)
+	}
+	for _, to := range []string{"MyPc", "mypc"} {
+		sig := proto.Sign(a.priv, proto.PeerIntroduceBytes("a", to, now))
+		c, r := post(t, s.handlePeerIntroduce, proto.PeerIntroduceRequest{From: "a", To: to, TS: now, Sig: sig})
+		if c != 200 || r.Introduction == nil || r.Introduction.PeerID != n.id || r.Introduction.Pubkey != n.pub {
+			t.Fatal(to, c, r)
+		}
+	}
+	if _, ib := s.inbox(n); len(ib.Introductions) != 2 || ib.Introductions[0].PeerID != "a" {
+		t.Fatalf("%+v", ib)
+	}
+	sig := proto.Sign(a.priv, proto.PeerIntroduceBytes("a", "NoSuchNode", now))
+	if c, _ := post(t, s.handlePeerIntroduce, proto.PeerIntroduceRequest{From: "a", To: "NoSuchNode", TS: now, Sig: sig}); c != 404 {
+		t.Fatal("unknown name must be 404", c)
+	}
+}
