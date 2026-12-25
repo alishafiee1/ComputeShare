@@ -66,6 +66,7 @@ func usage() {
   passwd
   leave [--purge]
   service install|uninstall
+  services add <name> --space <space> --port <port> | services ls | services show <name> | services rm <name>   simple names for services inside spaces
   version
 `)
 	os.Exit(exitUsage)
@@ -140,6 +141,8 @@ func main() {
 		cmdLeave(args)
 	case "service":
 		cmdService(args)
+	case "services":
+		cmdServices(args)
 	case "version", "--version":
 		fmt.Println("csnode", version, "proto", proto.Version)
 	default:
