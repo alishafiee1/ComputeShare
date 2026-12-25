@@ -64,6 +64,7 @@ func (a *agent) startGateway(ctx context.Context) (func(*tunnel.Client), error) 
 			})
 		}}
 	a.h.Serve = g.Serve
+	a.gw = g
 	line := gateway.AuthorizedHostKey(hk)
 	// R1/R11: the registered host key is the gateway's; tell the broker on every connect.
 	return func(t *tunnel.Client) {

@@ -2,7 +2,9 @@
 package main
 
 import (
+	"crypto/ed25519"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -17,6 +19,7 @@ import (
 	"github.com/alishafiee1/computeshare-client/internal/client/knownhosts"
 	"github.com/alishafiee1/computeshare-client/internal/client/sshconfig"
 	"github.com/alishafiee1/computeshare-client/internal/client/trust"
+	"github.com/alishafiee1/computeshare-client/internal/direct"
 	"github.com/alishafiee1/computeshare-client/proto"
 	"golang.org/x/crypto/ssh"
 )
@@ -390,13 +393,42 @@ func knownHosts(c Config) int {
 // proxy dials the jump with user `join` and opens direct-tcpip to <name>:22, piping stdio.
 // The broker's own host key is not pinned here: end-to-end trust comes from the inner
 // SSH host key verified against cs_known_hosts.
-func proxy(c Config, name string) {
-	h, p := jumpArgs(c)
-	cl, err := ssh.Dial("tcp", net.JoinHostPort(h, p), &ssh.ClientConfig{User: "join", HostKeyCallback: ssh.InsecureIgnoreHostKey(), Timeout: 15 * time.Second})
-	if err != nil {
-		die(3, "jump: %v", err)
+// errNoDirect means there is no key or introduction, so the server path is the only one.
+var errNoDirect = errors.New("no direct introduction")
+
+// dialDirect opens the direct stream to the node described by intro (card 026).
+func dialDirect(priv ed25519.PrivateKey, intro *proto.Introduction, timeout time.Duration) (net.Conn, error) {
+	if priv == nil || intro == nil {
+		return nil, errNoDirect
 	}
-	conn, err := cl.Dial("tcp", net.JoinHostPort(strings.TrimSuffix(name, ".cs"), "22"))
+	return direct.DialStream(priv, *intro, timeout)
+}
+
+// connectProxy prefers the direct path and falls back to jump on any failure or when there is no introduction.
+func connectProxy(priv ed25519.PrivateKey, intro *proto.Introduction, timeout time.Duration, jump func() (net.Conn, error)) (conn net.Conn, viaDirect bool, err error) {
+	if nc, derr := dialDirect(priv, intro, timeout); derr == nil {
+		return nc, true, nil
+	} else if !errors.Is(derr, errNoDirect) {
+		fmt.Fprintf(os.Stderr, "direct path failed (%v); using the server\n", derr)
+	}
+	nc, err := jump()
+	return nc, false, err
+}
+
+// directSource returns the device key and the node's introduction. cs has no device key and
+// nothing fetches introductions yet, so this is always empty and proxy keeps using the server.
+func directSource(c Config, name string) (ed25519.PrivateKey, *proto.Introduction) { return nil, nil }
+
+func proxy(c Config, name string) {
+	priv, intro := directSource(c, name)
+	conn, _, err := connectProxy(priv, intro, 5*time.Second, func() (net.Conn, error) {
+		h, p := jumpArgs(c)
+		cl, err := ssh.Dial("tcp", net.JoinHostPort(h, p), &ssh.ClientConfig{User: "join", HostKeyCallback: ssh.InsecureIgnoreHostKey(), Timeout: 15 * time.Second})
+		if err != nil {
+			die(3, "jump: %v", err)
+		}
+		return cl.Dial("tcp", net.JoinHostPort(strings.TrimSuffix(name, ".cs"), "22"))
+	})
 	if err != nil {
 		die(1, "%v", err)
 	}

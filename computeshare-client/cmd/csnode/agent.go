@@ -15,8 +15,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/alishafiee1/computeshare-client/internal/direct"
 	"github.com/alishafiee1/computeshare-client/internal/node/blocklist"
 	"github.com/alishafiee1/computeshare-client/internal/node/config"
+	"github.com/alishafiee1/computeshare-client/internal/node/gateway"
 	"github.com/alishafiee1/computeshare-client/internal/node/incus"
 	"github.com/alishafiee1/computeshare-client/internal/node/lockout"
 	"github.com/alishafiee1/computeshare-client/internal/node/quota"
@@ -37,6 +39,9 @@ type agent struct {
 	h    *stream.Handler
 	// spaces is set in per-user mode (client 015).
 	spaces *spaces.Manager
+	// gw and dl are the gateway and the direct listener (card 026); either may be nil.
+	gw *gateway.Gateway
+	dl *direct.Listener
 }
 
 func newAgent(c *config.Config, log *slog.Logger) *agent {
@@ -65,6 +70,7 @@ func (a *agent) Run(ctx context.Context, ping, maxBack time.Duration) error {
 		return err
 	}
 	a.key = key
+	a.startDirect(ctx)
 	coll := &stats.Collector{}
 	if a.hasIncus() {
 		inst := a.c.Space.Instance
@@ -348,3 +354,25 @@ type discard struct{}
 func (discard) Write(p []byte) (int, error) { return len(p), nil }
 
 func fmtSscan(s string, v *float64) (int, error) { return fmt.Sscan(s, v) }
+
+// startDirect opens the direct UDP listener (card 026). A failure is only logged: the tunnel works without it.
+func (a *agent) startDirect(ctx context.Context) {
+	l, err := direct.Listen(a.key, ":0")
+	if err != nil {
+		a.log.Warn("direct listener failed; tunnel only", "err", err)
+		return
+	}
+	a.dl = l
+	a.log.Info("direct listener", "endpoints", l.Endpoints())
+	go func() { <-ctx.Done(); l.Close() }()
+}
+
+// serveDirect serves direct SSH connections from the client owning peerPubkey until ctx ends or the
+// listener closes. Nothing calls it yet: it needs the Introduction from the broker (a later card);
+// until then only tests call it.
+func (a *agent) serveDirect(ctx context.Context, peerPubkey string) error {
+	if a.dl == nil || a.gw == nil {
+		return errors.New("direct path not available (no listener or no gateway)")
+	}
+	return direct.ServeLoop(ctx, a.dl, peerPubkey, time.Second, a.gw.ServeDirectConn)
+}
