@@ -55,6 +55,10 @@ func (a *agent) startGateway(ctx context.Context) (func(*tunnel.Client), error) 
 	g := &gateway.Gateway{HostKey: hk, Users: users.Load, Spaces: mgr, IPLock: a.lock, PwLock: pw, Log: a.log,
 		Approval: func() bool { cc, err := config.Load(); return err == nil && cc.Approval },
 		Approver: fileApprover{},
+		Service: func(name string) (gateway.ServiceTarget, bool) {
+			sv, err := spaces.NewServices().Get(name)
+			return gateway.ServiceTarget{Space: sv.Space, Port: sv.Port}, err == nil
+		},
 		OnLogin: func(user, ip string) {
 			users.Update(func(s *users.Store) error {
 				if u, ok := s.Get(user); ok {

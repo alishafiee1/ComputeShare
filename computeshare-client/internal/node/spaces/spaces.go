@@ -107,6 +107,30 @@ func (m *Manager) Ensure(ctx context.Context, user string, notice io.Writer) (ga
 	return &space{inst: inst}, nil
 }
 
+// ErrNoSpace is returned by OpenExisting when the user's space was never created.
+var ErrNoSpace = errors.New("space does not exist")
+
+// OpenExisting opens the user's space only if it already exists (starting it if stopped).
+// Unlike Ensure it never creates one.
+func (m *Manager) OpenExisting(ctx context.Context, user string) (gateway.Space, error) {
+	l := m.userLock(user)
+	l.Lock()
+	defer l.Unlock()
+	inst := users.Instance(m.Node, user)
+	if !incus.Exists(inst) {
+		return nil, ErrNoSpace
+	}
+	if st, err := incus.GetState(inst); err == nil && !strings.EqualFold(st.Status, "running") {
+		if m.running() >= m.max() {
+			return nil, ErrBusy
+		}
+		if err := incus.Start(inst); err != nil {
+			return nil, errors.New("could not start the space")
+		}
+	}
+	return &space{inst: inst}, nil
+}
+
 func (m *Manager) Attach(user string) func() {
 	m.mu.Lock()
 	m.init()

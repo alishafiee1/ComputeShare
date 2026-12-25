@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -51,6 +52,18 @@ type fakeSpaces struct {
 	live    map[string]int
 	dirs    map[string]*fakeSpace
 	relay   string
+	owners  map[string]*fakeSpace // spaces that already exist (OpenExisting)
+	created []string              // users OpenExisting was asked for
+}
+
+func (f *fakeSpaces) OpenExisting(ctx context.Context, user string) (Space, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.created = append(f.created, user)
+	if sp := f.owners[user]; sp != nil {
+		return sp, nil
+	}
+	return nil, errors.New("space does not exist")
 }
 
 func (f *fakeSpaces) Ensure(ctx context.Context, user string, notice io.Writer) (Space, error) {
@@ -374,5 +387,105 @@ func TestThroughStreamHandler(t *testing.T) {
 	}
 	if out, _, err := run(t, c, "echo $SPACE_USER"); err != nil || out != "ali\n" {
 		t.Fatal(out, err)
+	}
+}
+
+// serveBanner listens on loopback and answers every connection with banner.
+func serveBanner(t *testing.T, banner string) string {
+	l, _ := net.Listen("tcp", "127.0.0.1:0")
+	t.Cleanup(func() { l.Close() })
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go func() { c.Write([]byte(banner)); c.Close() }()
+		}
+	}()
+	return l.Addr().String()
+}
+
+// 031-c: a registered service name reaches only its registered port in the owner's space.
+func TestServiceName(t *testing.T) {
+	r := newRig(t)
+	r.sp.owners = map[string]*fakeSpace{"sara": {dir: "/", relay: serveBanner(t, "owner-space\n")}}
+	r.g.Service = func(name string) (ServiceTarget, bool) {
+		switch name {
+		case "web":
+			return ServiceTarget{Space: "sara", Port: 8080}, true
+		case "ghost":
+			return ServiceTarget{Space: "nobody", Port: 80}, true
+		}
+		return ServiceTarget{}, false
+	}
+	c, err := r.dial(t, "1.1.1.1", "ali", ssh.PublicKeys(r.key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	conn, err := c.Dial("tcp", "web:8080")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := io.ReadAll(conn); string(b) != "owner-space\n" {
+		t.Fatal("not the owner's space:", string(b))
+	}
+	for _, dst := range []string{"nope:8080", "web:9090", "ghost:80"} {
+		if _, err := c.Dial("tcp", dst); err == nil {
+			t.Fatal("allowed", dst)
+		}
+	}
+	if r.sp.ensured["ali"] != 0 || r.sp.ensured["sara"] != 0 {
+		t.Fatal("a space was created or opened with Ensure", r.sp.ensured)
+	}
+	// loopback still goes to the visitor's own space
+	conn, err = c.Dial("tcp", "127.0.0.1:8080")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := io.ReadAll(conn); string(b) != "inside-space\n" {
+		t.Fatal(string(b))
+	}
+}
+
+// 031-c: with no registry, service names are refused; a bad login never reaches a channel.
+func TestServiceNameNoRegistryAndLogin(t *testing.T) {
+	r := newRig(t)
+	c, _ := r.dial(t, "1.1.1.1", "ali", ssh.PublicKeys(r.key))
+	if _, err := c.Dial("tcp", "web:8080"); err == nil {
+		t.Fatal("service name allowed without registry")
+	}
+	c.Close()
+	r.g.Service = func(string) (ServiceTarget, bool) { return ServiceTarget{"sara", 8080}, true }
+	if _, err := r.dial(t, "2.2.2.2", "ali", ssh.PublicKeys(r.other)); err == nil {
+		t.Fatal("login allowed")
+	}
+	if len(r.sp.created) != 0 {
+		t.Fatal("space opened", r.sp.created)
+	}
+}
+
+// 031-c: owner approval applies to service connections; a missing owner space is not created.
+func TestServiceNameApprovalAndMissingSpace(t *testing.T) {
+	r := newRig(t)
+	r.g.Service = func(string) (ServiceTarget, bool) { return ServiceTarget{"sara", 8080}, true }
+	r.approv = true
+	c, _ := r.dial(t, "1.1.1.1", "ali", ssh.PublicKeys(r.key))
+	if _, err := c.Dial("tcp", "web:8080"); err == nil {
+		t.Fatal("service allowed without approval")
+	}
+	c.Close()
+	if len(r.sp.created) != 0 {
+		t.Fatal("space opened without approval")
+	}
+	r.approv = false
+	c, _ = r.dial(t, "1.1.1.1", "ali", ssh.PublicKeys(r.key))
+	defer c.Close()
+	if _, err := c.Dial("tcp", "web:8080"); err == nil {
+		t.Fatal("missing owner space accepted")
+	}
+	if r.sp.ensured["sara"] != 0 || r.sp.ensured["ali"] != 0 {
+		t.Fatal("space created", r.sp.ensured)
 	}
 }

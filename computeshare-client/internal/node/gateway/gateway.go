@@ -49,6 +49,15 @@ type Spaces interface {
 	Ensure(ctx context.Context, user string, notice io.Writer) (Space, error)
 	// Attach marks one live connection; the returned func ends it (idle stop counts these).
 	Attach(user string) func()
+	// OpenExisting returns the user's space only if it already exists, starting it if stopped.
+	// It never creates a space (service visitors must not cause one).
+	OpenExisting(ctx context.Context, user string) (Space, error)
+}
+
+// ServiceTarget is where a registered service name leads: a port inside one user's space.
+type ServiceTarget struct {
+	Space string
+	Port  int
 }
 
 // Approver holds a login until the owner decides (R9). Both return true when allowed.
@@ -67,6 +76,8 @@ type Gateway struct {
 	PwLock   *lockout.Tracker // 30 password failures / 1 h per user (R10)
 	Log      *slog.Logger
 	OnLogin  func(user, ip string)
+	// Service looks up a registered service name. nil = service names are refused.
+	Service func(name string) (ServiceTarget, bool)
 }
 
 // NewLocks returns the two R10 trackers.
@@ -150,13 +161,20 @@ func (g *Gateway) Serve(nc net.Conn, so *proto.StreamOpen) {
 	go func() { sc.Wait(); cancel() }()
 
 	// The first channel waits for approval and the space; later ones reuse the result.
-	var once sync.Once
+	var onceA, once sync.Once
+	var approvedErr, readyErr error
 	var space Space
-	var readyErr error
+	approved := func(notice io.Writer) error {
+		onceA.Do(func() {
+			if g.Approval != nil && g.Approval() && !g.approve(sc, user, c.ip, notice) {
+				approvedErr = errors.New("not approved by the node owner")
+			}
+		})
+		return approvedErr
+	}
 	ready := func(notice io.Writer) (Space, error) {
 		once.Do(func() {
-			if g.Approval != nil && g.Approval() && !g.approve(sc, user, c.ip, notice) {
-				readyErr = errors.New("not approved by the node owner")
+			if readyErr = approved(notice); readyErr != nil {
 				return
 			}
 			space, readyErr = g.Spaces.Ensure(ctx, user, notice)
@@ -172,7 +190,7 @@ func (g *Gateway) Serve(nc net.Conn, so *proto.StreamOpen) {
 			}
 			go g.session(ctx, ch, rq, user, ready)
 		case "direct-tcpip":
-			go g.directTCPIP(ctx, nch, ready)
+			go g.directTCPIP(ctx, nch, ready, approved)
 		default:
 			nch.Reject(ssh.Prohibited, "not allowed on this node")
 		}
@@ -345,7 +363,7 @@ func (g *Gateway) run(ch ssh.Channel, cmd *exec.Cmd, tty *ptyReq, t *term) int {
 	return 0
 }
 
-func (g *Gateway) directTCPIP(ctx context.Context, nch ssh.NewChannel, ready func(io.Writer) (Space, error)) {
+func (g *Gateway) directTCPIP(ctx context.Context, nch ssh.NewChannel, ready func(io.Writer) (Space, error), approved func(io.Writer) error) {
 	var d struct {
 		Host     string
 		Port     uint32
@@ -356,15 +374,40 @@ func (g *Gateway) directTCPIP(ctx context.Context, nch ssh.NewChannel, ready fun
 		nch.Reject(ssh.ConnectionFailed, "bad request")
 		return
 	}
-	// Only the user's own space: its loopback (R2). Never the host, other spaces or the internet.
-	if h := strings.ToLower(d.Host); h != "localhost" && h != "127.0.0.1" && h != "::1" || d.Port == 0 || d.Port > 65535 {
-		nch.Reject(ssh.Prohibited, "only localhost inside your space can be forwarded")
+	if d.Port == 0 || d.Port > 65535 {
+		nch.Reject(ssh.Prohibited, "bad port")
 		return
 	}
-	sp, err := ready(io.Discard)
-	if err != nil {
-		nch.Reject(ssh.ConnectionFailed, err.Error())
-		return
+	var sp Space
+	if h := strings.ToLower(d.Host); h == "localhost" || h == "127.0.0.1" || h == "::1" {
+		// The user's own space: its loopback (R2).
+		var err error
+		if sp, err = ready(io.Discard); err != nil {
+			nch.Reject(ssh.ConnectionFailed, err.Error())
+			return
+		}
+	} else {
+		// A registered service name: only its registered port, in its owner's existing space.
+		// Never the host, the visitor's space, other spaces or the internet.
+		var t ServiceTarget
+		var ok bool
+		if g.Service != nil {
+			t, ok = g.Service(d.Host)
+		}
+		if !ok || int(d.Port) != t.Port {
+			nch.Reject(ssh.Prohibited, "unknown service or port")
+			return
+		}
+		if err := approved(io.Discard); err != nil {
+			nch.Reject(ssh.ConnectionFailed, err.Error())
+			return
+		}
+		var err error
+		if sp, err = g.Spaces.OpenExisting(ctx, t.Space); err != nil {
+			nch.Reject(ssh.ConnectionFailed, "service is not available")
+			return
+		}
+		defer g.Spaces.Attach(t.Space)() // keep the owner's space from idle-stopping while in use
 	}
 	r, err := sp.Relay(ctx, d.Port)
 	if err != nil {
