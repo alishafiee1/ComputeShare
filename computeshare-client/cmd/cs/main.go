@@ -417,16 +417,24 @@ func connectProxy(priv ed25519.PrivateKey, intro *proto.Introduction, timeout ti
 
 func proxy(c Config, name string) {
 	priv, intro := directSource(c, name)
-	conn, _, err := connectProxy(priv, intro, 5*time.Second, func() (net.Conn, error) {
+	jump := func() (net.Conn, error) {
 		h, p := jumpArgs(c)
 		cl, err := ssh.Dial("tcp", net.JoinHostPort(h, p), &ssh.ClientConfig{User: "join", HostKeyCallback: ssh.InsecureIgnoreHostKey(), Timeout: 15 * time.Second})
 		if err != nil {
 			die(3, "jump: %v", err)
 		}
 		return cl.Dial("tcp", net.JoinHostPort(strings.TrimSuffix(name, ".cs"), "22"))
-	})
+	}
+	nc, viaDirect, err := connectProxy(priv, intro, 5*time.Second, jump)
 	if err != nil {
 		die(1, "%v", err)
+	}
+	var conn io.ReadWriteCloser = nc
+	if viaDirect { // card 027: a broken direct path is rebuilt once (fresh introduction), else the server
+		conn = newResilientConn(nc, true, func() (net.Conn, bool, error) {
+			p, i := directSource(c, name)
+			return connectProxy(p, i, 5*time.Second, jump)
+		})
 	}
 	go func() { io.Copy(conn, os.Stdin); conn.Close() }()
 	io.Copy(os.Stdout, conn)

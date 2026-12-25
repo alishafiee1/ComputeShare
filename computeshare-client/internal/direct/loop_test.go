@@ -50,3 +50,33 @@ func TestServeLoopServesConnectionsConcurrently(t *testing.T) {
 	}
 	l.Close()
 }
+
+// 027: after a stream is aborted, the same loop accepts a fresh dial from the same client.
+func TestServeLoopAcceptsAfterBreak(t *testing.T) {
+	nodePub, nodePriv, _ := ed25519.GenerateKey(rand.Reader)
+	cliPub, cliPriv, _ := ed25519.GenerateKey(rand.Reader)
+	l, err := Listen(nodePriv, "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go ServeLoop(ctx, l, proto.EncodePubkey(cliPub), 100*time.Millisecond, func(c net.Conn) { io.Copy(c, c); c.Close() })
+	intro := proto.Introduction{PeerID: "n", Kind: "node", Pubkey: proto.EncodePubkey(nodePub), Endpoints: l.Endpoints()}
+	for i := 0; i < 3; i++ {
+		c, err := DialStream(cliPriv, intro, 5*time.Second)
+		if err != nil {
+			t.Fatal(i, err)
+		}
+		c.Write([]byte("ping"))
+		buf := make([]byte, 4)
+		if _, err := io.ReadFull(c, buf); err != nil {
+			t.Fatal(i, err)
+		}
+		c.(*Stream).Abort()
+		if _, err := c.Read(buf); !Abnormal(err) {
+			t.Fatal("abort not abnormal", err)
+		}
+	}
+}

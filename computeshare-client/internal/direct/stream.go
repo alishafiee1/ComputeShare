@@ -2,6 +2,7 @@ package direct
 
 import (
 	"encoding/binary"
+	"errors"
 	"io"
 	"net"
 	"os"
@@ -75,6 +76,32 @@ func NewStream(c net.Conn) *Stream {
 	go s.recvLoop()
 	go s.resendLoop()
 	return s
+}
+
+// ErrBroken is the sticky error of a stream that was dropped without a normal close.
+var ErrBroken = errors.New("direct: connection broken")
+
+// Abnormal reports whether err from a Stream's Read/Write means the path broke (lost peer, resend
+// timeout, socket error, Abort). A normal end (io.EOF from the peer's Close, or our own Close) is not.
+func Abnormal(err error) bool {
+	return err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, net.ErrClosed)
+}
+
+// Abort drops the stream at once, without a FIN: readers and writers get ErrBroken, and the underlying
+// conn is released so the listener forgets it.
+func (s *Stream) Abort() {
+	s.mu.Lock()
+	s.abortLocked(ErrBroken)
+	s.mu.Unlock()
+}
+
+func (s *Stream) abortLocked(err error) {
+	s.fail(err)
+	if !s.closed {
+		s.closed = true
+		close(s.done)
+		go s.c.Close()
+	}
 }
 
 func (s *Stream) fail(err error) {
@@ -185,7 +212,7 @@ func (s *Stream) resendLoop() {
 					continue
 				}
 				if sg.tries++; sg.tries > maxResends {
-					s.fail(os.ErrDeadlineExceeded)
+					s.abortLocked(os.ErrDeadlineExceeded)
 					break
 				}
 				sg.sentAt = now
