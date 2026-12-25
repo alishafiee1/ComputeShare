@@ -86,28 +86,40 @@ func registerClient(ctx context.Context, c Config, priv ed25519.PrivateKey) (str
 
 // introduceTo asks the broker to introduce this client to the node called name.
 func introduceTo(ctx context.Context, c Config, priv ed25519.PrivateKey, id, name string) (*proto.Introduction, error) {
+	in, _, err := introduceWithRelays(ctx, c, priv, id, name)
+	return in, err
+}
+
+// introduceWithRelays is introduceTo that also returns the relay nodes the server listed (card 029).
+func introduceWithRelays(ctx context.Context, c Config, priv ed25519.PrivateKey, id, name string) (*proto.Introduction, []proto.Introduction, error) {
 	ts := time.Now().Unix()
 	pr, err := peerPost(ctx, c, "/v1/peers/introduce", proto.PeerIntroduceRequest{
 		From: id, To: name, TS: ts, Sig: proto.Sign(priv, proto.PeerIntroduceBytes(id, name, ts)),
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if pr.Introduction == nil {
-		return nil, fmt.Errorf("empty introduction")
+		return nil, nil, fmt.Errorf("empty introduction")
 	}
-	return pr.Introduction, nil
+	return pr.Introduction, pr.Relays, nil
 }
 
 // directSource returns the device key and the node's introduction. Any failure gives nil, nil
 // (one short line on stderr) so cs proxy keeps using the server.
 func directSource(c Config, name string) (ed25519.PrivateKey, *proto.Introduction) {
+	p, i, _ := directSourceRelays(c, name)
+	return p, i
+}
+
+// directSourceRelays is directSource plus the relay list from the introduction answer.
+func directSourceRelays(c Config, name string) (ed25519.PrivateKey, *proto.Introduction, []proto.Introduction) {
 	if c.API == "" {
-		return nil, nil
+		return nil, nil, nil
 	}
-	fail := func(err error) (ed25519.PrivateKey, *proto.Introduction) {
+	fail := func(err error) (ed25519.PrivateKey, *proto.Introduction, []proto.Introduction) {
 		fmt.Fprintf(os.Stderr, "direct path unavailable (%v); using the server\n", err)
-		return nil, nil
+		return nil, nil, nil
 	}
 	priv, err := loadDeviceKey()
 	if err != nil {
@@ -119,9 +131,9 @@ func directSource(c Config, name string) (ed25519.PrivateKey, *proto.Introductio
 	if err != nil {
 		return fail(err)
 	}
-	intro, err := introduceTo(ctx, c, priv, id, strings.TrimSuffix(name, ".cs"))
+	intro, relays, err := introduceWithRelays(ctx, c, priv, id, strings.TrimSuffix(name, ".cs"))
 	if err != nil {
 		return fail(err)
 	}
-	return priv, intro
+	return priv, intro, relays
 }

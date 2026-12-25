@@ -13,10 +13,11 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-// Routes cs can really try (card 028). A path through another node does not exist yet, so it is not listed.
+// Routes cs can really try: direct, a relay node (card 029), the server.
 const (
 	routeDirect = "direct"
 	routeServer = "server"
+	routeRelay  = "relay"
 )
 
 // jumpErr marks a failure to reach the server itself (exit code 3 in cs proxy).
@@ -46,16 +47,13 @@ func jumpDial(c Config, name string) (net.Conn, error) {
 }
 
 // probeRoute really tries the paths in order (direct, then server) and reports the first that connects.
-func probeRoute(priv ed25519.PrivateKey, intro *proto.Introduction, timeout time.Duration, jump func() (net.Conn, error)) (string, error) {
-	nc, viaDirect, err := connectProxy(priv, intro, timeout, jump)
+func probeRoute(priv ed25519.PrivateKey, intro *proto.Introduction, relays []proto.Introduction, timeout time.Duration, jump func() (net.Conn, error)) (string, error) {
+	nc, route, err := connectRoute(priv, intro, relays, timeout, jump)
 	if err != nil {
 		return "", err
 	}
 	nc.Close()
-	if viaDirect {
-		return routeDirect, nil
-	}
-	return routeServer, nil
+	return route, nil
 }
 
 // statusText is the one-line answer of cs status.
@@ -65,6 +63,8 @@ func statusText(name, route string, err error) string {
 		return name + ": وصل نیست"
 	case route == routeDirect:
 		return name + ": مستقیم"
+	case route == routeRelay:
+		return name + ": واسط"
 	}
 	return name + ": سرور"
 }
@@ -73,7 +73,7 @@ func statusText(name, route string, err error) string {
 // (cs proxy), so the *.cs settings, key checks and the user stay the same.
 func connectArgs(c Config, name, route, self string, rest []string) []string {
 	args := sshBase(c)
-	if route == routeDirect {
+	if route == routeDirect || route == routeRelay {
 		args[1] = fmt.Sprintf("ProxyCommand=%q proxy %%n", self)
 	}
 	args = append(args, c.User+"@"+strings.ToLower(name)+".cs")
@@ -84,8 +84,8 @@ func connectArgs(c Config, name, route, self string, rest []string) []string {
 }
 
 func probeNode(c Config, name string) (string, error) {
-	priv, intro := directSource(c, name)
-	return probeRoute(priv, intro, 5*time.Second, func() (net.Conn, error) { return jumpDial(c, name) })
+	priv, intro, relays := directSourceRelays(c, name)
+	return probeRoute(priv, intro, relays, 5*time.Second, func() (net.Conn, error) { return jumpDial(c, name) })
 }
 
 func connectCmd(a []string) {

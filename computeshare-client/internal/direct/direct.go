@@ -40,6 +40,7 @@ type Listener struct {
 
 	mu      sync.Mutex
 	conns   map[string]*conn
+	relay   *relayService
 	hellos  chan pkt
 	closed  chan struct{}
 	closeMu sync.Once
@@ -70,6 +71,10 @@ func (l *Listener) readLoop() {
 			return
 		}
 		if n == 0 {
+			continue
+		}
+		if buf[0] == pktRelayReq {
+			l.handleRelayReq(append([]byte(nil), buf[:n]...), src)
 			continue
 		}
 		p := pkt{b: append([]byte(nil), buf[:n]...), src: src}
@@ -110,6 +115,9 @@ func (l *Listener) Endpoints() []string {
 }
 
 func (l *Listener) Close() error {
+	if rs := l.relaySvc(); rs != nil {
+		rs.close()
+	}
 	err := l.pc.Close()
 	l.closeMu.Do(func() { close(l.closed) })
 	return err

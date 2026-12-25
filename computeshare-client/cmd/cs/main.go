@@ -406,22 +406,74 @@ func dialDirect(priv ed25519.PrivateKey, intro *proto.Introduction, timeout time
 	if priv == nil || intro == nil {
 		return nil, errNoDirect
 	}
-	return direct.DialStream(priv, *intro, timeout)
+	return directDial(priv, *intro, timeout)
 }
+
+// directDial is replaceable in tests to make the direct path fail on purpose.
+var directDial = direct.DialStream
 
 // connectProxy prefers the direct path and falls back to jump on any failure or when there is no introduction.
 func connectProxy(priv ed25519.PrivateKey, intro *proto.Introduction, timeout time.Duration, jump func() (net.Conn, error)) (conn net.Conn, viaDirect bool, err error) {
+	nc, route, err := connectRoute(priv, intro, nil, timeout, jump)
+	return nc, route != routeServer, err
+}
+
+// relayTimeout bounds asking one relay node for a session.
+const relayTimeout = 2 * time.Second
+
+// dialViaRelay asks the listed relay nodes (card 029) for a session toward the node and dials through the
+// first that works. The handshake and encryption stay end to end with the node's key.
+func dialViaRelay(priv ed25519.PrivateKey, intro *proto.Introduction, relays []proto.Introduction, timeout time.Duration) (net.Conn, error) {
+	if priv == nil || intro == nil || len(relays) == 0 {
+		return nil, errNoDirect
+	}
+	last := errors.New("no relay")
+	for _, r := range relays {
+		if len(r.Endpoints) == 0 {
+			continue
+		}
+		via := *intro
+		via.Endpoints = nil
+		for i, target := range intro.Endpoints {
+			if i >= 3 {
+				break
+			}
+			if a, err := direct.RequestRelay(r.Endpoints[0], target, relayTimeout); err == nil {
+				via.Endpoints = append(via.Endpoints, a)
+			} else {
+				last = err
+			}
+		}
+		if len(via.Endpoints) == 0 {
+			continue
+		}
+		nc, err := direct.DialStream(priv, via, timeout)
+		if err == nil {
+			return nc, nil
+		}
+		last = err
+	}
+	return nil, last
+}
+
+// connectRoute tries direct, then a relay node, then the server, and says which one connected.
+func connectRoute(priv ed25519.PrivateKey, intro *proto.Introduction, relays []proto.Introduction, timeout time.Duration, jump func() (net.Conn, error)) (net.Conn, string, error) {
 	if nc, derr := dialDirect(priv, intro, timeout); derr == nil {
-		return nc, true, nil
+		return nc, routeDirect, nil
 	} else if !errors.Is(derr, errNoDirect) {
-		fmt.Fprintf(os.Stderr, "direct path failed (%v); using the server\n", derr)
+		fmt.Fprintf(os.Stderr, "direct path failed (%v)\n", derr)
+	}
+	if nc, rerr := dialViaRelay(priv, intro, relays, timeout); rerr == nil {
+		return nc, routeRelay, nil
+	} else if !errors.Is(rerr, errNoDirect) {
+		fmt.Fprintf(os.Stderr, "relay path failed (%v); using the server\n", rerr)
 	}
 	nc, err := jump()
-	return nc, false, err
+	return nc, routeServer, err
 }
 
 func proxy(c Config, name string) {
-	priv, intro := directSource(c, name)
+	priv, intro, relays := directSourceRelays(c, name)
 	jump := func() (net.Conn, error) {
 		nc, err := jumpDial(c, name)
 		var je *jumpErr
@@ -430,15 +482,17 @@ func proxy(c Config, name string) {
 		}
 		return nc, err
 	}
-	nc, viaDirect, err := connectProxy(priv, intro, 5*time.Second, jump)
+	nc, route, err := connectRoute(priv, intro, relays, 5*time.Second, jump)
 	if err != nil {
 		die(1, "%v", err)
 	}
+	viaDirect := route != routeServer
 	var conn io.ReadWriteCloser = nc
 	if viaDirect { // card 027: a broken direct path is rebuilt once (fresh introduction), else the server
 		conn = newResilientConn(nc, true, func() (net.Conn, bool, error) {
-			p, i := directSource(c, name)
-			return connectProxy(p, i, 5*time.Second, jump)
+			p, i, r := directSourceRelays(c, name)
+			nc, route, err := connectRoute(p, i, r, 5*time.Second, jump)
+			return nc, route != routeServer, err
 		})
 	}
 	go func() { io.Copy(conn, os.Stdin); conn.Close() }()

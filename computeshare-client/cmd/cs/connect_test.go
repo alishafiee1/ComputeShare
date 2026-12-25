@@ -33,21 +33,21 @@ func TestProbeRouteAndStatus(t *testing.T) {
 	jumps := 0
 	jump := func() (net.Conn, error) { jumps++; a, _ := net.Pipe(); return a, nil }
 
-	r, err := probeRoute(cliPriv, intro, 10*time.Second, jump)
+	r, err := probeRoute(cliPriv, intro, nil, 10*time.Second, jump)
 	if err != nil || r != routeDirect || jumps != 0 {
 		t.Fatal(r, err, jumps)
 	}
 	if got := statusText("box", r, nil); !strings.Contains(got, "مستقیم") {
 		t.Fatal(got)
 	}
-	r, err = probeRoute(cliPriv, nil, time.Second, jump) // no introduction: server
+	r, err = probeRoute(cliPriv, nil, nil, time.Second, jump) // no introduction: server
 	if err != nil || r != routeServer || jumps != 1 {
 		t.Fatal(r, err, jumps)
 	}
 	if got := statusText("box", r, nil); !strings.Contains(got, "سرور") || strings.Contains(got, "مستقیم") {
 		t.Fatal(got)
 	}
-	r, err = probeRoute(nil, nil, time.Second, func() (net.Conn, error) { return nil, errors.New("down") })
+	r, err = probeRoute(nil, nil, nil, time.Second, func() (net.Conn, error) { return nil, errors.New("down") })
 	if got := statusText("box", r, err); err == nil || !strings.Contains(got, "وصل نیست") {
 		t.Fatal(got, err)
 	}

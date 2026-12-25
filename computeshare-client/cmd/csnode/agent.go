@@ -368,6 +368,9 @@ func (a *agent) startDirect(ctx context.Context) {
 		return
 	}
 	a.dl = l
+	if a.relayReady {
+		l.EnableRelay()
+	}
 	a.log.Info("direct listener", "endpoints", l.Endpoints())
 	go func() { <-ctx.Done(); l.Close() }()
 }
