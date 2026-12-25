@@ -216,11 +216,12 @@ func jumpArgs(c Config) (host, port string) {
 }
 
 func sshBase(c Config) []string {
-	h, p := jumpArgs(c)
-	self, _ := os.Executable()
-	_ = self
+	self, err := os.Executable()
+	if err != nil {
+		self = "cs"
+	}
 	args := []string{
-		"-o", fmt.Sprintf("ProxyCommand=ssh -p %s -o StrictHostKeyChecking=accept-new -W %%n:22 join@%s", p, h),
+		"-o", fmt.Sprintf("ProxyCommand=%q proxy %%n", self),
 		"-o", "UserKnownHostsFile=" + filepath.Join(sshDir(), "cs_known_hosts"),
 		"-o", "StrictHostKeyChecking=yes",
 	}

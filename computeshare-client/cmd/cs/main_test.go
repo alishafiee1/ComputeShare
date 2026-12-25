@@ -32,6 +32,19 @@ func TestSameServer(t *testing.T) {
 	}
 }
 
+// 030: cs ssh and cs scp go through cs proxy, with the key checks kept.
+func TestSSHBaseProxy(t *testing.T) {
+	b := strings.Join(sshBase(Config{Server: "h:2222"}), " ")
+	for _, w := range []string{" proxy %n", "StrictHostKeyChecking=yes", "UserKnownHostsFile="} {
+		if !strings.Contains(b, w) {
+			t.Fatal("missing", w, b)
+		}
+	}
+	if strings.Contains(b, "join@") {
+		t.Fatal(b)
+	}
+}
+
 // client 017 R4: cs ssh passes the same sharing options as the ssh config block.
 func TestSSHBaseMux(t *testing.T) {
 	b := strings.Join(sshBase(Config{Server: "h:2222"}), " ")
