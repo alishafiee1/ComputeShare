@@ -27,6 +27,49 @@ type peerState struct {
 	mu       sync.Mutex
 	inbox    map[string][]proto.Introduction
 	observed map[string]string // device id -> external address the server last saw
+	relay    map[string]bool   // node id -> announced it is ready to relay (card 029-b)
+}
+
+const maxRelays = 3
+
+func (p *peerState) setRelay(id string, on bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.relay == nil {
+		p.relay = map[string]bool{}
+	}
+	if on {
+		p.relay[id] = true
+	} else {
+		delete(p.relay, id)
+	}
+}
+
+func (p *peerState) isRelay(id string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.relay[id]
+}
+
+// relays returns up to maxRelays introducible nodes that announced relay readiness, never a or b.
+// IntroduciblePeers already drops deleted and banned nodes.
+func (s *Server) relays(a, b string) []proto.Introduction {
+	out := []proto.Introduction{}
+	ps, err := s.St.IntroduciblePeers()
+	if err != nil {
+		return out
+	}
+	for i := range ps {
+		p := &ps[i]
+		if p.Kind != "node" || p.ID == a || p.ID == b || !s.peers.isRelay(p.ID) {
+			continue
+		}
+		out = append(out, s.intro(p))
+		if len(out) == maxRelays {
+			break
+		}
+	}
+	return out
 }
 
 func (p *peerState) setObserved(id, ip string) {
@@ -144,7 +187,7 @@ func (s *Server) handlePeerEndpoints(w http.ResponseWriter, r *http.Request) {
 		s.peerFail(w, 400, proto.CodeBadRequest, "kind must be node or client")
 		return
 	}
-	if !proto.Verify(key, proto.PeerEndpointsBytes(req.ID, req.Kind, req.Endpoints, req.TS), req.Sig) {
+	if !proto.Verify(key, proto.PeerEndpointsRelayBytes(req.ID, req.Kind, req.Endpoints, req.TS, req.RelayReady), req.Sig) {
 		s.peerFail(w, 401, proto.CodeBadRequest, "bad signature")
 		return
 	}
@@ -157,6 +200,7 @@ func (s *Server) handlePeerEndpoints(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.peers.setObserved(req.ID, ip)
+	s.peers.setRelay(req.ID, req.Kind == "node" && req.RelayReady)
 	writeJSON(w, 200, proto.PeerResponse{Code: "OK", Observed: ip})
 }
 
@@ -200,7 +244,7 @@ func (s *Server) handlePeerIntroduce(w http.ResponseWriter, r *http.Request) {
 	toIntro, fromIntro := s.intro(to), s.intro(from)
 	s.peers.push(from.ID, toIntro)
 	s.peers.push(to.ID, fromIntro)
-	writeJSON(w, 200, proto.PeerResponse{Code: "OK", Observed: ip, Introduction: &toIntro})
+	writeJSON(w, 200, proto.PeerResponse{Code: "OK", Observed: ip, Introduction: &toIntro, Relays: s.relays(from.ID, to.ID)})
 }
 
 // handlePeerInbox: GET ?id=&ts=&sig= returns and clears the device's pending introductions.

@@ -44,6 +44,8 @@ type agent struct {
 	dl *direct.Listener
 	// peers tracks the direct serve loops and the broker polling (peers.go).
 	peers peerState
+	// relayReady is announced to the broker (csnode run --relay); default off.
+	relayReady bool
 }
 
 func newAgent(c *config.Config, log *slog.Logger) *agent {

@@ -455,6 +455,7 @@ func cmdRun(args []string) {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
 	ping := fs.Duration("ping", 15*time.Second, "ping interval")
 	maxBack := fs.Duration("max-backoff", 30*time.Second, "max reconnect backoff (card 017 R3: a long outage is retried at least every 30 s)")
+	relay := fs.Bool("relay", false, "announce that this node is ready to relay encrypted data for others (card 029)")
 	fs.Parse(args)
 	c := mustCfg()
 	if c.NodeID == "" {
@@ -463,6 +464,7 @@ func cmdRun(args []string) {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	a := newAgent(c, logger())
+	a.relayReady = *relay
 	if err := a.Run(ctx, *ping, *maxBack); err != nil {
 		die(exitErr, "%v", err)
 	}

@@ -99,8 +99,10 @@ type PeerEndpointsRequest struct {
 	Owner     string   `json:"owner,omitempty"`
 	Pubkey    string   `json:"pubkey,omitempty"`
 	Endpoints []string `json:"endpoints"`
-	TS        int64    `json:"ts"`
-	Sig       string   `json:"sig"`
+	// RelayReady: the node offers to relay encrypted data (default off). Covered by the signature when true.
+	RelayReady bool   `json:"relay_ready,omitempty"`
+	TS         int64  `json:"ts"`
+	Sig        string `json:"sig"`
 }
 
 // PeerIntroduceRequest: POST /v1/peers/introduce. From asks to connect to To; Sig covers PeerIntroduceBytes.
@@ -128,6 +130,8 @@ type PeerResponse struct {
 	Observed      string         `json:"observed,omitempty"`
 	Introduction  *Introduction  `json:"introduction,omitempty"`
 	Introductions []Introduction `json:"introductions,omitempty"`
+	// Relays: a short list of nodes ready to relay (introduce only; never one of the two parties).
+	Relays []Introduction `json:"relays,omitempty"`
 }
 
 // Hello is the first frame on /v1/tunnel; Sig = device signature over HelloBytes(node_id, ts).

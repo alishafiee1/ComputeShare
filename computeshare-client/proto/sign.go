@@ -27,7 +27,17 @@ func LeaveBytes(nodeID string, ts int64) []byte {
 
 // Peer introduction (card 025). Endpoints are joined with a comma (they never contain one).
 func PeerEndpointsBytes(id, kind string, endpoints []string, ts int64) []byte {
-	return []byte("cs-peer-ep-v1" + sep + id + sep + kind + sep + strings.Join(endpoints, ",") + sep + strconv.FormatInt(ts, 10))
+	return PeerEndpointsRelayBytes(id, kind, endpoints, ts, false)
+}
+
+// PeerEndpointsRelayBytes also covers relay_ready (card 029-b). With relay false the bytes equal the old
+// format, so signatures of nodes that do not know the field still verify.
+func PeerEndpointsRelayBytes(id, kind string, endpoints []string, ts int64, relay bool) []byte {
+	b := []byte("cs-peer-ep-v1" + sep + id + sep + kind + sep + strings.Join(endpoints, ",") + sep + strconv.FormatInt(ts, 10))
+	if relay {
+		b = append(b, []byte(sep+"relay")...)
+	}
+	return b
 }
 
 func PeerIntroduceBytes(from, to string, ts int64) []byte {

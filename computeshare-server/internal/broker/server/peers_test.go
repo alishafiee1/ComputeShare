@@ -180,3 +180,91 @@ func TestPeersIntroduceByNodeName(t *testing.T) {
 		t.Fatal("unknown name must be 404", c)
 	}
 }
+
+func (s *Server) regNode(t *testing.T, name string, relay bool, now int64) dev {
+	t.Helper()
+	n := newDev("")
+	_, tok, err := s.St.TokenCreate("t", time.Hour, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nd, err := s.St.Register(&proto.RegisterRequest{Token: tok, Name: name, DevicePubkey: n.pub, HostKey: "hk", HostKeySig: "s", RegisteredAt: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.id = nd.ID
+	eps := []string{"10.0.0.9:9"}
+	sig := proto.Sign(n.priv, proto.PeerEndpointsRelayBytes(n.id, "node", eps, now, relay))
+	if c, r := post(t, s.handlePeerEndpoints, proto.PeerEndpointsRequest{ID: n.id, Kind: "node", Endpoints: eps, RelayReady: relay, TS: now, Sig: sig}); c != 200 {
+		t.Fatal(c, r)
+	}
+	return n
+}
+
+func (s *Server) introduce(t *testing.T, from dev, to string, now int64) proto.PeerResponse {
+	t.Helper()
+	sig := proto.Sign(from.priv, proto.PeerIntroduceBytes(from.id, to, now))
+	c, r := post(t, s.handlePeerIntroduce, proto.PeerIntroduceRequest{From: from.id, To: to, TS: now, Sig: sig})
+	if c != 200 {
+		t.Fatal(c, r)
+	}
+	return r
+}
+
+func TestPeersRelayListedOnlyWhenReady(t *testing.T) {
+	s := peerEnv(t)
+	now := time.Now().Unix()
+	a, b := newDev("a"), newDev("b")
+	s.report(t, a, nil, now)
+	s.report(t, b, nil, now)
+	if r := s.introduce(t, a, "b", now); len(r.Relays) != 0 {
+		t.Fatal("no relay expected", r.Relays)
+	}
+	ready := s.regNode(t, "Ready", true, now)
+	s.regNode(t, "Quiet", false, now)
+	r := s.introduce(t, a, "b", now)
+	if len(r.Relays) != 1 || r.Relays[0].PeerID != ready.id || r.Relays[0].Pubkey != ready.pub || len(r.Relays[0].Endpoints) == 0 {
+		t.Fatalf("%+v", r.Relays)
+	}
+	// the two parties are never their own relay
+	if r := s.introduce(t, a, ready.id, now); len(r.Relays) != 0 {
+		t.Fatal("party listed as relay", r.Relays)
+	}
+	// a node that withdraws is no longer a relay; a banned one is not either
+	sig := proto.Sign(ready.priv, proto.PeerEndpointsRelayBytes(ready.id, "node", []string{"10.0.0.9:9"}, now, false))
+	post(t, s.handlePeerEndpoints, proto.PeerEndpointsRequest{ID: ready.id, Kind: "node", Endpoints: []string{"10.0.0.9:9"}, TS: now, Sig: sig})
+	if r := s.introduce(t, a, "b", now); len(r.Relays) != 0 {
+		t.Fatal("withdrawn relay listed", r.Relays)
+	}
+	banned := s.regNode(t, "Banned", true, now)
+	s.St.Ban("device", banned.pub, time.Hour, "t")
+	if r := s.introduce(t, a, "b", now); len(r.Relays) != 0 {
+		t.Fatal("banned relay listed", r.Relays)
+	}
+}
+
+func TestPeersRelayLimitAndOldSignature(t *testing.T) {
+	s := peerEnv(t)
+	now := time.Now().Unix()
+	a, b := newDev("a"), newDev("b")
+	s.report(t, a, nil, now)
+	s.report(t, b, nil, now)
+	for _, n := range []string{"n1", "n2", "n3", "n4", "n5"} {
+		s.regNode(t, n, true, now)
+	}
+	if r := s.introduce(t, a, "b", now); len(r.Relays) != maxRelays {
+		t.Fatal(len(r.Relays))
+	}
+	// old request (no relay_ready, old signature bytes) still accepted
+	old := proto.PeerEndpointsBytes("a", "client", []string{"1.1.1.1:1"}, now)
+	if string(old) != string(proto.PeerEndpointsRelayBytes("a", "client", []string{"1.1.1.1:1"}, now, false)) {
+		t.Fatal("old signature format changed")
+	}
+	if c, _ := post(t, s.handlePeerEndpoints, proto.PeerEndpointsRequest{ID: "a", Kind: "client", Pubkey: a.pub, Endpoints: []string{"1.1.1.1:1"}, TS: now, Sig: proto.Sign(a.priv, old)}); c != 200 {
+		t.Fatal(c)
+	}
+	// relay_ready set without covering it in the signature is rejected
+	if c, _ := post(t, s.handlePeerEndpoints, proto.PeerEndpointsRequest{ID: "a", Kind: "client", Pubkey: a.pub, Endpoints: []string{"1.1.1.1:1"}, RelayReady: true, TS: now, Sig: proto.Sign(a.priv, old)}); c != 401 {
+		t.Fatal("tampered relay_ready accepted", c)
+	}
+}

@@ -91,8 +91,8 @@ func (a *agent) announceEndpoints() error {
 	}
 	eps := a.dl.Endpoints()
 	ts := time.Now().Unix()
-	body, _ := json.Marshal(proto.PeerEndpointsRequest{ID: a.c.NodeID, Kind: "node", Endpoints: eps, TS: ts,
-		Sig: proto.Sign(a.key, proto.PeerEndpointsBytes(a.c.NodeID, "node", eps, ts))})
+	body, _ := json.Marshal(proto.PeerEndpointsRequest{ID: a.c.NodeID, Kind: "node", Endpoints: eps, TS: ts, RelayReady: a.relayReady,
+		Sig: proto.Sign(a.key, proto.PeerEndpointsRelayBytes(a.c.NodeID, "node", eps, ts, a.relayReady))})
 	resp, err := a.peers.http.Post(a.peerURL("/v1/peers/endpoints"), "application/json", bytes.NewReader(body))
 	if err != nil {
 		return err
